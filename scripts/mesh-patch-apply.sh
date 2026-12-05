@@ -53,9 +53,28 @@ FAILED=0
 
 # Expand the glob (word-splitting is intentional so AGENT_GLOB can contain "a b c")
 # shellcheck disable=SC2086
+# DIR-MTIME SKIP (2026-12-05, MIKE-AI host VPS CPU diagnosis). The sweep re-checked every message ever sent
+# (100,912 on 2026-12-05, 3 marker stats each) every 5 min to find the handful of new ones: 11.6 CPU-s per run,
+# ~140 CPU-s/h. Every exit path below leaves a marker, and a message landing in (or leaving) a sent/ dir bumps
+# that DIRECTORY's mtime, so a dir whose mtime equals the one recorded after its last COMPLETE pass has nothing
+# new: skip it. The mtime is read BEFORE the pass (an arrival mid-pass forces the next pass) and recorded only
+# AFTER the pass finishes (a killed run re-scans). One full sweep every 6 h (72 ticks of 5 min) as a safety net.
+# FULL_SWEEP=1 forces a full sweep.
+FULL_DUE=0
+[[ "${FULL_SWEEP:-0}" == "1" || $(( $(date +%s) / 300 % 72 )) -eq 0 ]] && FULL_DUE=1
+DIRS_SKIPPED=0
+
 for sent_dir in $AGENT_GLOB; do
     [[ -d "$sent_dir" ]] || continue
     agent="$(basename "$(dirname "$sent_dir")")"
+    dir_mt="$(stat -c %.9Y "$sent_dir" 2>/dev/null)" || dir_mt=""
+    mt_file="$STATE_DIR/.dirmtime.$agent"
+    prev_mt=""
+    [[ -r "$mt_file" ]] && read -r prev_mt < "$mt_file"
+    if [[ $FULL_DUE -eq 0 && -n "$dir_mt" && "$prev_mt" == "$dir_mt" ]]; then
+        DIRS_SKIPPED=$((DIRS_SKIPPED + 1))
+        continue
+    fi
 
     for msg in "$sent_dir"/*.md; do
         [[ -f "$msg" ]] || continue
@@ -150,6 +169,7 @@ for sent_dir in $AGENT_GLOB; do
             FAILED=$((FAILED + 1))
         fi
     done
+    [[ -n "$dir_mt" ]] && printf '%s\n' "$dir_mt" > "$mt_file.tmp" && mv -f "$mt_file.tmp" "$mt_file"
 done
 
-log "sweep: processed=$PROCESSED  applied=$APPLIED  skipped(non-patch)=$SKIPPED_KIND  failed=$FAILED"
+log "sweep: processed=$PROCESSED  applied=$APPLIED  skipped(non-patch)=$SKIPPED_KIND  failed=$FAILED  dirs_unchanged=$DIRS_SKIPPED  full=$FULL_DUE"
