@@ -45,6 +45,47 @@ CMD="${1:-}"
 NAME="${2:-}"
 [[ -z "$CMD" || -z "$NAME" ]] && die "usage: mesh-semaphore <acquire|release|status|force-release> <name>"
 
+# ---- SEC-032 PROTOCOL §19 intel filter on the one free-text surface (<name> -> filename) ----
+# Shares lib/intel_filter.py with mesh-send/mesh-event. Fails CLOSED (exit 4) if the lib is
+# missing or errors. No --force-leak: a lock name has no legitimate reason to look like a secret.
+_sem_filter_name() {
+    local here; here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+    SEM_NAME="$1" SEM_HERE="$here" python3 - <<'PYEOF'
+import importlib.util, os, sys
+from pathlib import Path
+name = os.environ["SEM_NAME"]
+here = Path(os.environ["SEM_HERE"])
+cands = []
+if os.environ.get("MESH_INTEL_FILTER"):
+    cands.append(Path(os.environ["MESH_INTEL_FILTER"]))
+cands.append(here.parent / "lib" / "intel_filter.py")
+for d in ("/mnt/system/base/skills/agent-mesh/lib", "/mnt/shared-skills/agent-mesh/lib",
+          "/skills/agent-mesh/lib", "/home/mike/filament/lib",
+          str(Path.home() / ".local/lib/agent-mesh")):
+    cands.append(Path(d) / "intel_filter.py")
+mod = None
+for c in cands:
+    try:
+        if c.is_file():
+            spec = importlib.util.spec_from_file_location("mesh_intel_filter", c)
+            m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); mod = m; break
+    except Exception:
+        continue
+if mod is None:
+    sys.stderr.write("mesh-semaphore: FATAL intel filter lib (intel_filter.py) not found; refusing (SEC-032, fail-closed)\n")
+    sys.exit(4)
+try:
+    hits = mod.run(name, None)
+except Exception as e:
+    sys.stderr.write("mesh-semaphore: FATAL intel filter errored: %r; refusing (fail-closed)\n" % (e,))
+    sys.exit(4)
+if hits:
+    sys.stderr.write("mesh-semaphore: BLOCKED by PROTOCOL §19 intel filter: lock name matched a secret/PII pattern (%s). Use a non-secret lock name.\n" % hits[0][2])
+    sys.exit(4)
+PYEOF
+}
+_sem_filter_name "$NAME" || exit 4
+
 LOCK_FILE="${SEM_DIR}/${NAME}.lock"
 SENTINEL="${SEM_DIR}/${NAME}.lock.claim"
 
