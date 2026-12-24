@@ -76,7 +76,18 @@ for sent_dir in $AGENT_GLOB; do
         continue
     fi
 
-    for msg in "$sent_dir"/*.md; do
+    # ONLY THE NEW ONES (2026-12-24): a changed dir used to be walked in full (a busy one holds tens of thousands).
+    # A message that landed after the last complete pass has a ctime at or after that pass's dir mtime (a rename sets
+    # ctime too), so only those are looked at, 15 min of margin. No recorded pass, or the 6-hourly full sweep: all.
+    msgs=(); listed=0
+    if [[ $FULL_DUE -eq 0 && "$prev_mt" =~ ^[0-9]+(\.[0-9]+)?$ ]] \
+        && new_list="$(find "$sent_dir" -maxdepth 1 -name '*.md' -newerct "@$(( ${prev_mt%%.*} - 900 ))" -print)"; then
+        listed=1
+        [[ -n "$new_list" ]] && mapfile -t msgs < <(sort <<< "$new_list")
+    fi
+    [[ $listed -eq 1 ]] || msgs=("$sent_dir"/*.md)
+
+    for msg in ${msgs[@]+"${msgs[@]}"}; do
         [[ -f "$msg" ]] || continue
         msg_base="${msg##*/}"   # no subshell: this loop runs ~28k times per sweep
         applied_marker="$STATE_DIR/.applied.$msg_base"
